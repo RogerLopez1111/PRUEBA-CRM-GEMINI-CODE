@@ -69,6 +69,10 @@ const STATUS_ACCENT: Record<LeadStatus, { bar: string; valueBg: string; valueTex
   RECHAZADO:   { bar: "bg-red-500",     valueBg: "bg-red-50",     valueText: "text-red-700"    },
 };
 
+// ERP clients have all-numeric codes (e.g. "0000000180"); CRM prospects carry a
+// random alphanumeric id until they're linked to an ERP client on FACTURADO.
+const isErpClientId = (id: string | undefined) => !!id && /^\d+$/.test(id);
+
 const STATUSES: LeadStatus[] = [
   "ASIGNADO", "CONTACTADO", "NEGOCIACION", "COTIZADO", "FACTURADO", "ENTREGADO", "RECHAZADO",
 ];
@@ -96,6 +100,11 @@ function SortableLeadCard({ lead, users, onUpdate }: { key?: string; lead: Lead;
   const stale = stuckLevel !== "normal" ? STALE_STYLE[stuckLevel] : null;
   const timeLabel = daysSince === 0 ? "Hoy" : daysSince === 1 ? "Ayer" : `${daysSince}d`;
 
+  // Client code chip: existing ERP client → slate code; CRM prospect → "NUEVO";
+  // a new client already linked to its ERP code keeps the emerald "new" tint.
+  const hasErpCode = isErpClientId(lead.clientId);
+  const isNewClient = !hasErpCode || !!lead.newClient;
+
   return (
     <div
       ref={setNodeRef}
@@ -109,9 +118,21 @@ function SortableLeadCard({ lead, users, onUpdate }: { key?: string; lead: Lead;
 
       <div className="pl-4 pr-3 py-3">
         <div className="flex items-start justify-between gap-2 mb-2">
-          <h4 className="font-semibold text-sm text-slate-900 leading-tight line-clamp-2 group-hover:text-[#141456] transition-colors">
-            {lead.company || lead.name}
-          </h4>
+          <div className="min-w-0">
+            <h4 className="font-semibold text-sm text-slate-900 leading-tight line-clamp-2 group-hover:text-[#141456] transition-colors">
+              {lead.company || lead.name}
+            </h4>
+            <span
+              className={`inline-block mt-1 text-[10px] font-semibold font-mono px-1.5 py-0.5 rounded border ${
+                isNewClient
+                  ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                  : "text-slate-600 bg-slate-50 border-slate-200"
+              }`}
+              title={hasErpCode ? (isNewClient ? "Cliente nuevo (ya vinculado al ERP)" : "Cliente existente (ERP)") : "Cliente nuevo — sin clave ERP aún"}
+            >
+              {hasErpCode ? `# ${lead.clientId}` : "NUEVO"}
+            </span>
+          </div>
           <span className={`shrink-0 text-[11px] font-semibold font-mono px-2 py-0.5 rounded-md ${accent.valueBg} ${accent.valueText}`}>
             ${fmtNum(lead.value)}
           </span>
@@ -369,8 +390,11 @@ export function KanbanTab({ openStatusUpdate }: KanbanTabProps) {
       }
     }
 
-    if (search && !l.name.toLowerCase().includes(search.toLowerCase()) && !l.company.toLowerCase().includes(search.toLowerCase())) {
-      return false;
+    if (search) {
+      const q = search.toLowerCase();
+      if (!l.name.toLowerCase().includes(q) && !l.company.toLowerCase().includes(q) && !(l.clientId || "").toLowerCase().includes(q)) {
+        return false;
+      }
     }
     if (filterSucursal !== "all" && l.sucursal !== filterSucursal) return false;
     if (filterSegmento !== "all" && l.segmento !== filterSegmento) return false;

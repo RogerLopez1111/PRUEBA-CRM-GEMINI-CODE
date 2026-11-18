@@ -98,6 +98,8 @@ export function AdminTab({ openStatusUpdate, subTab, setSubTab }: AdminTabProps)
   const [dateFilterTouched, setDateFilterTouched] = useState<boolean>(false);
   // Actividad Global pipeline-stage filter — empty set = show all stages
   const [filterStages, setFilterStages] = useState<Set<LeadStatus>>(new Set());
+  // Actividad Global inner view: timeline table vs. vendedor × etapa grid.
+  const [activityView, setActivityView] = useState<"timeline" | "grid">("timeline");
 
   const toggleStage = (stage: LeadStatus) => {
     setFilterStages((prev) => {
@@ -255,6 +257,46 @@ export function AdminTab({ openStatusUpdate, subTab, setSubTab }: AdminTabProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [faltantes, filterSeller, dayFrom, dayTo]
   );
+
+  // True if an ISO timestamp falls within the timeline's Desde/Hasta interval
+  // (inclusive; Hasta is end-of-day). No bounds ⇒ everything passes.
+  const inActivityRange = (iso: string) => {
+    if (!activityFrom && !activityTo) return true;
+    const t = new Date(iso).getTime();
+    if (Number.isNaN(t)) return false;
+    if (activityFrom && t < new Date(activityFrom + "T00:00:00").getTime()) return false;
+    if (activityTo && t > new Date(activityTo + "T23:59:59.999").getTime()) return false;
+    return true;
+  };
+
+  // Grid "Por vendedor": updates per vendedor × etapa over the same interval as
+  // the timeline. Rows = every Seller (so inactive ones show up with zeros) plus
+  // anyone else who logged activity in range; sorted by total desc.
+  const sellerGrid = useMemo(() => {
+    const byUser = new Map<string, Record<LeadStatus, number>>();
+    const blank = () => Object.fromEntries(STAGE_OPTIONS.map((s) => [s.value, 0])) as Record<LeadStatus, number>;
+    for (const u of users) if (u.role === "Seller") byUser.set(u.id, blank());
+    for (const l of leads) {
+      for (const h of l.history) {
+        if (!inActivityRange(h.timestamp)) continue;
+        if (!users.some((u) => u.id === h.updatedBy)) continue;
+        if (!byUser.has(h.updatedBy)) byUser.set(h.updatedBy, blank());
+        const c = byUser.get(h.updatedBy)!;
+        if (c[h.status] !== undefined) c[h.status]++;
+      }
+    }
+    const stages = filterStages.size > 0 ? STAGE_OPTIONS.filter((s) => filterStages.has(s.value)) : STAGE_OPTIONS;
+    const rows = [...byUser.entries()]
+      .filter(([id]) => filterSeller === "all" || id === filterSeller)
+      .map(([id, counts]) => ({
+        user: users.find((u) => u.id === id)!,
+        counts,
+        total: stages.reduce((a, s) => a + counts[s.value], 0),
+      }))
+      .sort((a, b) => b.total - a.total || a.user.name.localeCompare(b.user.name));
+    return { stages, rows };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leads, users, filterSeller, filterStages, activityFrom, activityTo]);
 
   const fetchGoalsTimeline = async (userId: string) => {
     setGoalsLoading(true);
@@ -1070,13 +1112,26 @@ export function AdminTab({ openStatusUpdate, subTab, setSubTab }: AdminTabProps)
 
           <Card className="bg-white">
             <CardHeader className="pb-2">
+              <Tabs value={activityView} onValueChange={(v) => setActivityView(v as "timeline" | "grid")} className="mb-3">
+                <TabsList variant="line" className="border-b">
+                  <TabsTrigger value="timeline" className="text-xs px-4">Línea de tiempo</TabsTrigger>
+                  <TabsTrigger value="grid" className="text-xs px-4">Por vendedor</TabsTrigger>
+                </TabsList>
+              </Tabs>
               <div className="flex items-center justify-between">
                 <div>
                   <CardTitle className="text-lg flex items-center gap-2">
-                    <History className="w-5 h-5 text-slate-400" />
-                    Línea de Tiempo de Actividad Global
+                    {activityView === "timeline" ? (
+                      <><History className="w-5 h-5 text-slate-400" />Línea de Tiempo de Actividad Global</>
+                    ) : (
+                      <><Users className="w-5 h-5 text-slate-400" />Actividad por Vendedor</>
+                    )}
                   </CardTitle>
-                  <CardDescription>Un historial completo de todas las actualizaciones del equipo.</CardDescription>
+                  <CardDescription>
+                    {activityView === "timeline"
+                      ? "Un historial completo de todas las actualizaciones del equipo."
+                      : "Actualizaciones de cada vendedor por etapa en el periodo. Clic en una tarjeta para ver el detalle."}
+                  </CardDescription>
                 </div>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="space-y-1">
@@ -1139,6 +1194,71 @@ export function AdminTab({ openStatusUpdate, subTab, setSubTab }: AdminTabProps)
               </div>
             </CardHeader>
             <CardContent className="p-0">
+              {activityView === "grid" ? (
+                <div className="overflow-x-auto p-4">
+                  <table className="w-full border-separate border-spacing-2 min-w-[760px]">
+                    <thead>
+                      <tr>
+                        <th className="text-left text-xs font-semibold text-slate-500 px-1">Vendedor</th>
+                        {sellerGrid.stages.map((s) => (
+                          <th key={s.value} className="text-center text-xs font-semibold text-slate-500">{s.label}</th>
+                        ))}
+                        <th className="text-center text-xs font-semibold text-slate-500">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sellerGrid.rows.map((row) => (
+                        <tr key={row.user.id}>
+                          <td className="pr-2 align-middle">
+                            <div className="flex items-center gap-2">
+                              <div className="w-7 h-7 shrink-0 rounded-full bg-primary/10 text-primary flex items-center justify-center text-[10px] font-bold">
+                                {row.user.name.charAt(0)}
+                              </div>
+                              <span className="text-sm font-semibold text-slate-700">{row.user.name}</span>
+                            </div>
+                          </td>
+                          {sellerGrid.stages.map((s) => {
+                            const n = row.counts[s.value];
+                            return (
+                              <td key={s.value} className="p-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFilterSeller(row.user.id);
+                                    setFilterStages(new Set([s.value]));
+                                    setActivityView("timeline");
+                                  }}
+                                  title={`Ver actualizaciones de ${row.user.name} en ${s.label}`}
+                                  className={cn(
+                                    "w-full border border-slate-200 bg-white py-2.5 px-2 text-center transition-all hover:border-slate-400 hover:shadow-sm",
+                                    n === 0 && "opacity-50"
+                                  )}
+                                >
+                                  <div className="mb-1 flex justify-center">{getStatusBadge(s.value)}</div>
+                                  <span className="text-lg font-bold leading-none">{n}</span>
+                                </button>
+                              </td>
+                            );
+                          })}
+                          <td className="p-0">
+                            <div className="w-full border border-brand-navy bg-brand-navy text-white py-2.5 px-2 text-center">
+                              <div className="mb-1 text-[10px] font-medium text-white/70">Total</div>
+                              <span className="text-lg font-bold leading-none">{row.total}</span>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {sellerGrid.rows.length === 0 && (
+                        <tr>
+                          <td colSpan={sellerGrid.stages.length + 2} className="h-32 text-center text-sm text-slate-400">
+                            Sin vendedores para mostrar.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
               <div className="overflow-x-auto">
                 <Table>
                   <TableHeader>
@@ -1234,6 +1354,7 @@ export function AdminTab({ openStatusUpdate, subTab, setSubTab }: AdminTabProps)
                   </TableBody>
                 </Table>
               </div>
+              )}
             </CardContent>
           </Card>
           </div>
